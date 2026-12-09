@@ -815,5 +815,78 @@ class TestCoverageBranches(unittest.TestCase):
         )
 
 
+class TestDifferentialPaths(unittest.TestCase):
+    """Fast paths in _parse_uncached must agree with the generic helpers.
+
+    Exercising _parse_uncached directly also ensures the blanket
+    ``except Exception -> EMPTY`` in parse() cannot mask parser bugs.
+    """
+
+    def setUp(self):
+        clear_cache()
+
+    def test_parse_uncached_direct_matches_parse(self):
+        from smoluaparser import _parse_uncached
+
+        corpus = [
+            WIN_CHROME, ANDROID_PIXEL, IPHONE_SAFARI,
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:121.0) Gecko/20100101 Firefox/121.0",
+            "Mozilla/5.0 (Linux; U; Android 13; en_US; SM-G998B Build/TP1A; wv) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
+            "Mozilla/5.0 (X11; Ubuntu; Linux x86_64; rv:124.0) Gecko/20100101 Firefox/124.0",
+            "SomeApp/1.2.3 (iPhone; iOS 17_2; en_US)",
+            "curl/8.4.0", "", "garbage", "Mozilla/5.0 (Windows NT 10.0",
+            "Mozilla/5.0 () Chrome/120.0.0.0",
+        ]
+        for ua in corpus:
+            with self.subTest(ua=ua[:60]):
+                self.assertEqual(_parse_uncached(ua), parse(ua))
+
+    def test_fast_path_agrees_with_generic_platform(self):
+        from smoluaparser import _platform
+
+        corpus = [
+            WIN_CHROME,
+            "Mozilla/5.0 (Windows NT 6.1; Win64; x64; rv:121.0) Gecko/20100101 Firefox/121.0",
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 "
+            "(KHTML, like Gecko) Version/17.4 Safari/605.1.15",
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:121.0) Gecko/20100101 Firefox/121.0",
+            IPHONE_SAFARI,
+            "Mozilla/5.0 (iPad; CPU OS 16_6 like Mac OS X) AppleWebKit/605.1.15 "
+            "(KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1",
+            ANDROID_PIXEL,
+            "Mozilla/5.0 (Linux; Android 13; SM-S918B Build/UP1A) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
+            "Mozilla/5.0 (Android 13; Mobile; SM-G991B; rv:124.0) Gecko/124.0 Firefox/124.0",
+            "Mozilla/5.0 (Linux; U; Android 13; en_US; SM-G998B Build/TP1A; wv) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/124.0.6367.91 Safari/537.36",
+            "Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/124.0.6367.91 Safari/537.36",
+        ]
+        for ua in corpus:
+            with self.subTest(ua=ua[:60]):
+                seg = ua[ua.index("(") + 1:ua.index(")")]
+                result = parse(ua)
+                self.assertEqual(
+                    (result.os_name, result.os_version, result.device_model),
+                    _platform(seg),
+                )
+
+    def test_unknown_a_platform_is_not_android(self):
+        self.assertEqual(
+            parse("Mozilla/5.0 (AIX; IBM RS/6000) Gecko/20100101 Firefox/124.0"),
+            Result("", "", "", "Firefox", "124.0"),
+        )
+
+    def test_macos_x_segment_without_macintosh_prefix(self):
+        self.assertEqual(
+            parse("Mozilla/5.0 (MacOS X 10.10.2; Intel) AppleWebKit/600.1.3 "
+                  "(KHTML, like Gecko) Version/8.0 Safari/600.1.3"),
+            Result("macOS", "10.10.2", "", "Safari", "8.0"),
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

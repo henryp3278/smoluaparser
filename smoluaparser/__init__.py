@@ -133,7 +133,8 @@ def _clean_ver(v: str) -> str:
 
 
 def _ver(ua: str, start: int) -> str:
-    """Version token at ``start`` until space/';'/'(' or end."""
+    """Version token at ``start``: slice to the next space, then let
+    ``_clean_ver`` cut any ';'/'('/'-' terminators on non-simple tokens."""
     j = ua.find(" ", start)
     v = ua[start:] if j == -1 else ua[start:j]
     if not v or not v[-1].isdigit() or ";" in v or "-" in v:
@@ -284,7 +285,7 @@ def _platform(p: str) -> tuple[str, str, str]:
                 return "Windows", _WIN_NT.get(raw, raw), ""
             return "Windows", "", ""
     elif c == "M":
-        if p.startswith("Macintosh"):
+        if p.startswith(("Macintosh", "MacOS X")):
             i = p.find("Mac OS X ")
             off = 9
             if i == -1:  # "(Macintosh; OS X 10.10.2; …)" / "MacOS X …"
@@ -303,7 +304,11 @@ def _platform(p: str) -> tuple[str, str, str]:
         a = p.find("Android ")
         if a != -1:
             return _android(p, a)
-        return ("Linux", "", "") if c == "L" else ("Android", "", "")
+        if c == "L":
+            return "Linux", "", ""
+        if p.startswith("Android"):  # "(Android; Pixel 8)" — no version token
+            return "Android", "", ""
+        # Unknown A-platform (e.g. AIX): fall through to blank.
     elif c == "X" and p.startswith("X11"):
         # "X11; Linux x86_64", "X11; CrOS …", "X11; FreeBSD amd64", …
         rest = p[5:] if p.startswith("X11; ") else p[4:].lstrip()
@@ -455,7 +460,8 @@ def _generic_app(ua: str) -> tuple[str, str]:
     if slash != -1 and (paren == -1 or slash < paren):
         name = ua[:slash].strip().lstrip("[")
         return _APP_CANON.get(name, name), _ver(ua, slash + 1)
-    # "Some App 1.2.3 (…)" shape: name is the first word, version the next.
+    # "SomeApp 1.2.3 (…)" space-form shape: name is the first word, version
+    # the next. (Multi-word names only work in the slash form above.)
     end = len(ua)
     sp = ua.find(" ")
     if sp != -1:
@@ -638,8 +644,6 @@ def parse(ua: str | bytes | None) -> Result:
         if ua is None:
             return _EMPTY
         t = type(ua)  # true type: immune to __class__ spoofing
-        if t is bytes:
-            return parse(bytes.decode(cast(bytes, ua), "utf-8", "ignore"))
         if issubclass(t, bytes):
             return parse(bytes.decode(cast(bytes, ua), "utf-8", "ignore"))
         if issubclass(t, str):  # pyright: ignore[reportUnnecessaryIsInstance]
