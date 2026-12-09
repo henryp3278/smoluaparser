@@ -45,7 +45,6 @@ __version__ = "1.0.0"
 
 _MAX_CACHE = 8192
 _MAX_CACHE_BYTES = 4096  # larger UAs are parsed but not retained in cache
-_MAX_UA_LEN = 512  # longer UAs return EMPTY unless force=True (normal UAs are <300)
 
 
 class Result(NamedTuple):
@@ -516,19 +515,14 @@ def _parse_uncached(ua: str) -> Result:
     return _parse_non_mozilla(ua)
 
 
-def parse(ua: str | bytes | None, *, force: bool = False) -> Result:
+def parse(ua: str | bytes | None) -> Result:
     """Parse a user-agent string into a ``Result``.  Never raises.
 
     Accepts ``str`` or ``bytes``; ``None``, empty input, and any other
-    type yield an all-empty ``Result``.  UAs longer than 512 characters
-    also yield an all-empty ``Result`` unless ``force=True`` is passed
-    (real UAs are almost always under 300 chars; longer inputs are
-    usually junk or abuse and are rejected before any scanning).
+    type yield an all-empty ``Result``.
     """
     if type(ua) is str:
         if not ua:
-            return _EMPTY
-        if not force and len(ua) > _MAX_UA_LEN:
             return _EMPTY
         try:
             return _cache[ua]
@@ -548,9 +542,9 @@ def parse(ua: str | bytes | None, *, force: bool = False) -> Result:
             return _EMPTY
         t = type(ua)  # true type: immune to __class__ spoofing
         if issubclass(t, bytes):
-            return parse(bytes.decode(cast(bytes, ua), "utf-8", "ignore"), force=force)
+            return parse(bytes.decode(cast(bytes, ua), "utf-8", "ignore"))
         if issubclass(t, str):  # pyright: ignore[reportUnnecessaryIsInstance]
-            return parse(str.__getitem__(cast(str, ua), slice(None)), force=force)
+            return parse(str.__getitem__(cast(str, ua), slice(None)))
     except Exception:
         return _EMPTY
     return _EMPTY

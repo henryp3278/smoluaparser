@@ -47,11 +47,9 @@ types (`int`, `list`, `bytearray`, …), and malformed strings all yield a
 `Result` instead of raising. Fields that cannot be determined are `""` —
 partial results are common (e.g. an unrecognised browser on Windows still
 reports the OS); the result is all-empty only when nothing is recognised.
-`bytes` are decoded as UTF-8 with invalid sequences ignored. UAs longer
-than 512 characters (real ones are almost always <300) return an all-empty
-`Result` without being scanned, unless you pass `force=True`:
-`parse(ua, force=True)`. Note `Result()` is all-empty but still truthy
-(it's a 5-tuple) — test fields, not the result: `if result.app_name:`
+`bytes` are decoded as UTF-8 with invalid sequences ignored. Note
+`Result()` is all-empty but still truthy (it's a 5-tuple) — test fields,
+not the result: `if result.app_name:`
 
 ### Conventions & limitations
 
@@ -101,9 +99,9 @@ than 512 characters (real ones are almost always <300) return an all-empty
 
 Measured on Python 3.14 (see `benchmarks/bench.py`):
 
-- **~19 million parses/sec cached** — `parse()` on 10 repeated UAs (same
+- **~29 million parses/sec cached** — `parse()` on 10 repeated UAs (same
   string objects, best-of-3, GC off), so a dict hit plus call/loop overhead.
-  For scale only (~14×) against the uncached minimal regex baseline below,
+  For scale only (~22×) against the uncached minimal regex baseline below,
   which does less work and runs on a different corpus (see bench footnotes).
 - **~1.1 million parses/sec uncached compute** (internal `_parse_uncached`
   on a fixed mixed desktop/Android/iOS snapshot corpus, best-of-2, GC off)
@@ -146,11 +144,10 @@ python3 benchmarks/bench.py
   (3.13t/3.14t) the same reasoning applies — every cache operation is a
   single atomic dict operation and the cache is never iterated. The cache
   is per-process (forked workers inherit a copy-on-write copy).
-- **Input size & memory:** by default UAs over 512 chars are rejected
-  before any scanning (pass `force=True` to parse them anyway). Cache
-  admission is byte-bounded (~4 KiB via `sys.getsizeof`); longer forced UAs
-  are parsed correctly but never cached, and fields from them are retained
-  only in the `Result` you hold. Memory is
+- **Input size & memory:** `parse()` scans the whole string — there is no
+  internal truncation. Cache admission is byte-bounded (~4 KiB via
+  `sys.getsizeof`); longer UAs are parsed correctly but never cached, and
+  fields from them are retained only in the `Result` you hold. Memory is
   roughly `entries × (UA size + retained field sizes + ~200 B)`: typical
   UAs (~110 chars) cost ≈330 B/entry, ≈2.7 MB at the cap (measured). The
   adversarial bound (4 KiB UAs whose device/version tokens duplicate most
