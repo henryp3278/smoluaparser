@@ -181,6 +181,31 @@ def _android(p: str, a: int) -> tuple[str, str, str]:
     if dev_start < len(p) and p[dev_start] == " ":
         dev_start += 1
 
+    # Fast path: the model is the sole remaining segment (standard
+    # Chrome-Android shape, no ';' after it) — classify it in place.
+    if p.find(";", dev_start) == -1:
+        seg = p[dev_start:]
+        if seg[:1] != " " and seg[-1:] != " ":
+            if seg in ("Mobile", "Tablet") or seg.startswith(("Build/", "rv:")):
+                return "Android", ver, ""
+            if " " not in seg and (
+                (len(seg) == 2 and seg.isalpha())
+                or (
+                    len(seg) > 2
+                    and seg[:2].isalpha()
+                    and seg[2] in "_-"
+                    and seg[2:].replace("-", "").replace("_", "").isalpha()
+                )
+            ):
+                return "Android", ver, ""
+            b = seg.find(" Build/")
+            dev = (seg[:b] if b != -1 else seg).strip()
+            if dev == "K":
+                return "Android", ver, ""
+            if dev.startswith("sdk_gphone") or dev.startswith("Android SDK"):
+                return "Android", ver, "Android Emulator"
+            return "Android", ver, dev
+
     # Skip up to four non-model segments before the model: Firefox Android's
     # "Mobile"/"Tablet" flag, a locale ("en", "en_US", "en-US", "zh-Hans",
     # "zh-Hans-CN"), a lone "Build/…" segment, or an "rv:…" segment.
@@ -336,10 +361,28 @@ def _edg_ver(ua: str, e: int) -> int:
 def _mozilla_app(ua: str, pos: int, os_name: str) -> tuple[str, str]:
     """(app, version) for a Mozilla UA; searches ua[pos:]."""
     if os_name == "iOS":
-        # EdgiOS/OPiOS copy the Safari UA (incl. Version/) and append their
-        # token, so they must be probed before the Safari shortcut below.
-        # Most remaining iOS UAs are Safari: the Version/ probe then
-        # short-circuits the CriOS/FxiOS misses.
+        # Every non-Safari iOS browser token ends in "iOS/" (CriOS, FxiOS,
+        # EdgiOS, OPiOS) — one find + a 4-char dispatch replaces up to five
+        # probes. Safari has no "iOS/" token, so it takes the Version/
+        # shortcut instead. Unknown "iOS/" contexts fall through to the
+        # original probes below.
+        ii = ua.find("iOS/", pos)
+        if ii >= 3:
+            pre = ua[ii - 1:ii + 3]
+            if pre == "riOS":
+                return "Chrome", _ver(ua, ii + 4)
+            if pre == "xiOS":
+                return "Firefox", _ver(ua, ii + 4)
+            if pre == "giOS":
+                vs = _edg_ver(ua, ii - 3)
+                if vs != -1:
+                    return "Microsoft Edge", _ver(ua, vs)
+            elif pre == "PiOS":
+                return "Opera", _ver(ua, ii + 4)
+        elif ii == -1:
+            v = ua.find("Version/", pos)
+            if v != -1 and ua.find("Safari/", pos) != -1:
+                return "Safari", _ver(ua, v + 8)
         e = ua.find("Edg", pos)
         if e != -1:
             vs = _edg_ver(ua, e)
@@ -351,7 +394,6 @@ def _mozilla_app(ua: str, pos: int, os_name: str) -> tuple[str, str]:
         v = ua.find("Version/", pos)
         if v != -1 and ua.find("Safari/", pos) != -1:
             return "Safari", _ver(ua, v + 8)
-        # iOS browsers carry no Chrome//Firefox/ tokens.
         i = ua.find("CriOS/", pos)
         if i != -1:
             return "Chrome", _ver(ua, i + 6)
@@ -445,19 +487,21 @@ def _generic_app(ua: str) -> tuple[str, str]:
 def _parse_non_mozilla(ua: str) -> Result:
     os_name, os_ver, dev = _paren_platform(ua)
     app, ver = _generic_app(ua)
-    return Result(os_name, os_ver, dev, app, ver)
+    return tuple.__new__(Result, (os_name, os_ver, dev, app, ver))
 
 
 # --- Core entry point ---
 
 def _parse_uncached(ua: str) -> Result:
+    # tuple.__new__(Result, …) below bypasses NamedTuple.__new__ validation
+    # (~100ns saved per cold parse); all call sites pass exactly five strs.
     if ua and ua[0] in " \t\r\n\x0b\x0c\xa0":  # hand-built headers may pad
         ua = ua.lstrip()
     if ua.startswith("Mozilla/"):
         o = ua.find("(")
         if o == -1:
             app, ver = _mozilla_app(ua, 0, "")
-            return Result("", "", "", app, ver)
+            return tuple.__new__(Result, ("", "", "", app, ver))
         cl = ua.find(")", o)
         if cl == -1:
             platform = ua[o + 1:]
@@ -467,7 +511,7 @@ def _parse_uncached(ua: str) -> Result:
             pos = cl + 1
         os_name, os_ver, dev = _platform(platform)
         app, ver = _mozilla_app(ua, pos, os_name)
-        return Result(os_name, os_ver, dev, app, ver)
+        return tuple.__new__(Result, (os_name, os_ver, dev, app, ver))
     return _parse_non_mozilla(ua)
 
 
