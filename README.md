@@ -103,7 +103,7 @@ not the result: `if result.app_name:`
 
 Measured on Python 3.14 (see `benchmarks/bench.py`):
 
-- **~32 million parses/sec cached** — `parse()` on 10 repeated UAs (same
+- **~30–32 million parses/sec cached** — `parse()` on 10 repeated UAs (same
   string objects, best-of-3, GC off), so a dict hit plus call/loop overhead.
   For scale only (~24×) against the uncached minimal regex baseline below,
   which does less work and runs on a different corpus (see bench footnotes).
@@ -129,7 +129,7 @@ python3 benchmarks/bench.py
   Samsung Internet. Chromium forks (e.g. Brave, Vivaldi) presenting a
   `Chrome/` token report as Chrome unless they present a recognised
   wrapper token; Android WebViews and in-app browsers likewise report as
-  Chrome. IE/Trident UAs parse the OS but `app_name` is `""`.
+  Chrome. IE11 (Trident/7) UAs parse the OS but `app_name` is `""`.
 - **Apps:** for non-Mozilla UAs the leading token is returned verbatim as
   `app_name` (e.g. `curl/…`; `okhttp` is reported as `OkHttp`), with
   OS/device taken from the parenthesised segment when present. No app

@@ -3,6 +3,25 @@
 All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [1.0.1] - 2026-12-09
+
+### Changed
+
+- Performance rewrite of the Mozilla hot paths (inlined dispatch,
+  suffix-slice Chrome/Safari fast paths, Android sole-segment handling):
+  ~2.1M uncached parses/sec on a mixed corpus, ~32M/sec cached.
+
+### Fixed
+
+- Unknown `A…` platforms (e.g. AIX) no longer reported as Android.
+- `MacOS X …` platform segments now parse as macOS.
+- iOS version no longer returns `"X"` from `like Mac OS X` when no OS
+  version is present.
+- Generic app parser no longer takes a version from inside parentheses.
+- Windows Phone `OS 7.5` versions strip the `OS ` prefix; a bare
+  `(Windows Phone; U)` segment yields an empty version.
+- Failed parses are no longer cached as empty results.
+
 ## [1.0.0] - 2026-12-09
 
 Initial release.

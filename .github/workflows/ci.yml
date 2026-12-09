@@ -48,7 +48,7 @@ jobs:
           python-version: "3.14"
       - name: Build distributions
         run: |
-          pip install "build==1.6.1" "twine[readme]==7.0.0"
+          pip install "build==1.6.1" "twine==7.0.0"
           python -m build
           twine check dist/*
       - name: Install wheel and smoke-test from /tmp

@@ -924,5 +924,14 @@ class TestDifferentialPaths(unittest.TestCase):
                     self.assertEqual(_parse_uncached(trunc), slow(trunc))
 
 
+    def test_windows_phone_bare_segment_version_empty(self):
+        ua = ("Mozilla/5.0 (Windows Phone; U) AppleWebKit/537.36 "
+              "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+        self.assertEqual(parse(ua).os_version, "")
+
+    def test_bracketed_okhttp_token(self):
+        self.assertEqual(parse("[okhttp]/4.9.0").app_name, "OkHttp")
+
+
 if __name__ == "__main__":
     unittest.main()

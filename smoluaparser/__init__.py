@@ -41,7 +41,7 @@ __all__ = [
     "cache_size",
 ]
 
-__version__ = "1.0.0"
+__version__ = "1.0.1"
 
 _MAX_CACHE = 8192
 _MAX_CACHE_BYTES = 4096  # larger UAs are parsed but not retained in cache
@@ -108,7 +108,7 @@ def clear_cache() -> None:
 
 
 def cache_size() -> int:
-    """Number of memoised entries (0–8192)."""
+    """Number of memoised entries (0–8192; can exceed by a few under concurrency)."""
     return len(_cache)
 
 
@@ -284,7 +284,9 @@ def _platform(p: str) -> tuple[str, str, str]:
             return "Windows", _win_ver(_seg_ver(p, 11)), ""
         if p.startswith("Windows Phone"):
             ver = _seg_ver(p, 14).strip()
-            return "Windows Phone", ver[3:] if ver.startswith("OS ") else ver, ""
+            if ver.startswith("OS "):
+                ver = ver[3:]
+            return "Windows Phone", ver if ver and ver[0].isdigit() else "", ""
         if p.startswith("Windows "):
             # Spelled-out versions: "(Windows 2000; …)", "(Windows 3.1)".
             return "Windows", _seg_ver(p, 8).strip(), ""
@@ -468,7 +470,7 @@ def _generic_app(ua: str) -> tuple[str, str]:
     slash = ua.find("/")
     paren = ua.find("(")
     if slash != -1 and (paren == -1 or slash < paren):
-        name = ua[:slash].strip().lstrip("[")
+        name = ua[:slash].strip().strip("[]")
         return _APP_CANON.get(name, name), _ver(ua, slash + 1)
     # "SomeApp 1.2.3 (…)" space-form shape: name is the first word, version
     # the next. (Multi-word names only work in the slash form above.)
