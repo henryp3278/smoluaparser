@@ -147,6 +147,15 @@ def _seg_ver(p: str, start: int) -> str:
     return p[start:] if j == -1 else p[start:j]
 
 
+def _win_ver(raw: str) -> str:
+    """Map a Windows NT version token to its marketing version."""
+    ver = _WIN_NT.get(raw)
+    if ver is None:
+        raw = raw.strip()
+        ver = _WIN_NT.get(raw, raw)
+    return ver
+
+
 def _is_locale(seg: str) -> bool:
     """Return True for locale codes like 'en', 'en_US', 'zh-Hans-CN'."""
     n = len(seg)
@@ -247,6 +256,8 @@ def _ios_ver(p: str) -> tuple[str, str, str]:
     ver = p[i:n if end == -1 else end]
     if ";" in ver:
         ver = ver[:ver.find(";")]
+    if ver and not ver[0].isdigit():  # "like Mac OS X" matched by " OS " marker
+        ver = ""
     return "iOS", ver.replace("_", "."), dev
 
 
@@ -270,10 +281,10 @@ def _platform(p: str) -> tuple[str, str, str]:
 
     if c == "W":
         if p.startswith("Windows NT "):
-            raw = _seg_ver(p, 11)
-            return "Windows", _WIN_NT.get(raw) or _WIN_NT.get(raw := raw.strip(), raw), ""
+            return "Windows", _win_ver(_seg_ver(p, 11)), ""
         if p.startswith("Windows Phone"):
-            return "Windows Phone", _seg_ver(p, 14).strip(), ""
+            ver = _seg_ver(p, 14).strip()
+            return "Windows Phone", ver[3:] if ver.startswith("OS ") else ver, ""
         if p.startswith("Windows "):
             # Spelled-out versions: "(Windows 2000; …)", "(Windows 3.1)".
             return "Windows", _seg_ver(p, 8).strip(), ""
@@ -281,8 +292,7 @@ def _platform(p: str) -> tuple[str, str, str]:
             # Bare "(Windows; U; …)" / "(Windows; U; Windows NT 6.1; …)".
             i = p.find("Windows NT ")
             if i != -1:
-                raw = _seg_ver(p, i + 11).strip()
-                return "Windows", _WIN_NT.get(raw, raw), ""
+                return "Windows", _win_ver(_seg_ver(p, i + 11)), ""
             return "Windows", "", ""
     elif c == "M":
         if p.startswith(("Macintosh", "MacOS X")):
@@ -470,7 +480,7 @@ def _generic_app(ua: str) -> tuple[str, str]:
         end = min(end, paren)
     name = ua[:end].strip()
     ver = ""
-    if sp != -1 and sp < len(ua):
+    if sp != -1 and (paren == -1 or sp < paren):  # else the space is inside parens
         nxt = ua.find(" ", sp + 1)
         pe = ua.find("(", sp + 1)
         vend = len(ua)
@@ -532,7 +542,7 @@ def _parse_uncached(ua: str) -> Result:
                 os_name, dev = "Windows", ""
                 j = ua.find(";", 24, cl)
                 raw = ua[24:cl if j == -1 else j]
-                os_ver = _WIN_NT.get(raw) or _WIN_NT.get(raw := raw.strip(), raw)
+                os_ver = _win_ver(raw)
             else:
                 os_name, os_ver, dev = _platform(ua[13:cl])
         elif c == "L" and ua.startswith("Linux; Android ", 13):
@@ -580,6 +590,8 @@ def _parse_uncached(ua: str) -> Result:
                 os_ver = ua[i:cl if end == -1 else end]
                 if ";" in os_ver:
                     os_ver = os_ver[:os_ver.find(";")]
+                if os_ver and not os_ver[0].isdigit():
+                    os_ver = ""
                 os_ver = os_ver.replace("_", ".")
             if os_name == "iOS":
                 if ua.startswith(" AppleWebKit/605.1.15 (KHTML, like Gecko) Version/", pos) and ua.endswith(" Mobile/15E148 Safari/604.1"):
@@ -634,7 +646,7 @@ def parse(ua: str | bytes | None) -> Result:
         try:
             result = _parse_uncached(ua)
         except Exception:
-            result = _EMPTY
+            return _EMPTY  # never cache a failure as a legitimate result
         if len(ua) <= 992 or _getsizeof(ua) <= _MAX_CACHE_BYTES:  # bound memory by bytes, not entries
             if len(_cache) >= _MAX_CACHE:
                 _cache.clear()

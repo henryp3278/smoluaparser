@@ -887,6 +887,42 @@ class TestDifferentialPaths(unittest.TestCase):
             Result("macOS", "10.10.2", "", "Safari", "8.0"),
         )
 
+    def test_ios_version_is_not_x_from_like_mac_os_x(self):
+        self.assertEqual(
+            parse("Mozilla/5.0 (iPhone; U; CPU like Mac OS X; en) AppleWebKit/605.1.15 "
+                  "(KHTML, like Gecko) Version/17.2 Mobile/15E148 Safari/604.1"),
+            Result("iOS", "", "iPhone", "Safari", "17.2"),
+        )
+
+    def test_generic_app_space_inside_parens_is_not_version(self):
+        self.assertEqual(parse("Foo(bar baz)"), Result("", "", "", "Foo", ""))
+
+    def test_windows_phone_os_prefix_stripped(self):
+        ua = ("Mozilla/5.0 (Windows Phone OS 7.5; Trident/3.1; IEMobile/9.0; HTC; Titan) "
+              "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36")
+        self.assertEqual(parse(ua).os_version, "7.5")
+
+    def test_truncated_mozilla_fast_path_agrees_with_generic(self):
+        from smoluaparser import _mozilla_app, _parse_uncached, _platform
+
+        def slow(ua):
+            o = ua.find("(")
+            if o == -1:
+                app, ver = _mozilla_app(ua, 0, "")
+                return Result("", "", "", app, ver)
+            cl = ua.find(")", o)
+            os_name, os_ver, dev = _platform(ua[o + 1:] if cl == -1 else ua[o + 1:cl])
+            if cl == -1:
+                return Result(os_name, os_ver, dev, "", "")
+            app, ver = _mozilla_app(ua, cl + 1, os_name)
+            return Result(os_name, os_ver, dev, app, ver)
+
+        for sample in (WIN_CHROME, ANDROID_PIXEL, IPHONE_SAFARI):
+            for i in range(13, len(sample) + 1):
+                trunc = sample[:i]
+                with self.subTest(trunc=trunc):
+                    self.assertEqual(_parse_uncached(trunc), slow(trunc))
+
 
 if __name__ == "__main__":
     unittest.main()

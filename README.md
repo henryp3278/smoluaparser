@@ -61,13 +61,17 @@ not the result: `if result.app_name:`
   `10` is returned for both (Client Hints would be needed to separate them).
 - macOS versions are returned as written (`_` → `.`); modern browsers
   commonly freeze this token at `10.15.7`, so it often isn't the true macOS
-  version. (Non-numeric tokens like `Mach-O` yield `""`.)
+  version. (Non-numeric tokens like `Mach-O` yield `""`.) Client Hints
+  (`Sec-CH-UA-*`) are the only way to get the real version.
+- iPadOS in desktop mode sends a Macintosh UA and reports as macOS —
+  indistinguishable from a Mac in the UA string.
 - iOS browser UAs say only `iPhone`/`iPad`/`iPod`; when a UA does carry a
   specific hardware id (e.g. `iPhone15,3` in some app UAs) it is returned
   as-is.
 - Android model codes are returned as in the UA (`SM-S918B`), with
   ` Build/…` suffixes stripped. Emulator identifiers become `Android Emulator`.
-  Chrome's reduced-UA placeholder model (`Android 10; K`) returns `""`.
+  Chrome's reduced UA also freezes the version at `Android 10` with
+  placeholder model `K`, which returns `""`.
 - There is no bot detection: parser output describes what the UA claims —
   a bot presenting a browser UA is reported as that browser/OS, and a plain
   bot token becomes `app_name`.
@@ -122,9 +126,10 @@ python3 benchmarks/bench.py
   `X11; <token>` returns the token as `os_name` (typically a BSD). A few
   legacy forms also parse (Windows Phone, spelled-out Windows versions).
 - **Browsers:** Chrome, Microsoft Edge, Firefox, Safari, Opera,
-  Samsung Internet. Chromium forks presenting a `Chrome/` token report as
-  Chrome unless they present a recognised wrapper token; IE/Trident UAs
-  parse the OS but `app_name` is `""`.
+  Samsung Internet. Chromium forks (e.g. Brave, Vivaldi) presenting a
+  `Chrome/` token report as Chrome unless they present a recognised
+  wrapper token; Android WebViews and in-app browsers likewise report as
+  Chrome. IE/Trident UAs parse the OS but `app_name` is `""`.
 - **Apps:** for non-Mozilla UAs the leading token is returned verbatim as
   `app_name` (e.g. `curl/…`; `okhttp` is reported as `OkHttp`), with
   OS/device taken from the parenthesised segment when present. No app
