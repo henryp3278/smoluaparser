@@ -392,9 +392,11 @@ class TestEdgeCases(unittest.TestCase):
         )
 
     def test_very_long_ua(self):
-        # Trailing padding must not affect the parsed fields.
+        # Over the 512-char cap: rejected by default, parsed with force=True.
+        huge = WIN_CHROME + " " + "X" * 5000
+        self.assertEqual(parse(huge), EMPTY)
         self.assertEqual(
-            parse(WIN_CHROME + " " + "X" * 5000),
+            parse(huge, force=True),
             Result("Windows", "10", "", "Chrome", "120.0.0.0"),
         )
 
@@ -575,8 +577,19 @@ class TestAdversarialRegressions(unittest.TestCase):
     def test_huge_ua_parsed_but_not_cached(self):
         clear_cache()
         huge = WIN_CHROME + " " + "X" * 5000
-        self.assertEqual(parse(huge).app_name, "Chrome")
+        self.assertEqual(parse(huge, force=True).app_name, "Chrome")
         self.assertEqual(cache_size(), 0)
+
+    def test_ua_length_cap_and_force_flag(self):
+        at_cap = WIN_CHROME.ljust(512)
+        over_cap = WIN_CHROME.ljust(513)
+        self.assertEqual(len(at_cap), 512)
+        self.assertEqual(parse(at_cap).app_name, "Chrome")
+        self.assertEqual(parse(over_cap), EMPTY)
+        self.assertEqual(parse(over_cap, force=True).app_name, "Chrome")
+        # bytes obey the same cap (after decoding)
+        self.assertEqual(parse(over_cap.encode()), EMPTY)
+        self.assertEqual(parse(over_cap.encode(), force=True).app_name, "Chrome")
 
     def test_cache_cap_wholesale_clear_bounds_size(self):
         clear_cache()
@@ -803,7 +816,7 @@ class TestCoverageBranches(unittest.TestCase):
             self.assertEqual(list(ex.map(work, range(8))), ["Chrome"] * 8)
         self.assertLessEqual(cache_size(), 8192 + 8)
         huge = WIN_CHROME + " " + "X" * 5000
-        self.assertIsNot(parse(huge), parse(huge))  # >~4 KiB never retained
+        self.assertIsNot(parse(huge, force=True), parse(huge, force=True))  # >~4 KiB never retained
 
     def test_leading_whitespace_and_paren_padding(self):
         self.assertEqual(parse("   " + WIN_CHROME).app_name, "Chrome")

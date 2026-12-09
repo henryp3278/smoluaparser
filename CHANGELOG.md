@@ -3,6 +3,12 @@
 All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased]
+
+- `parse(ua, *, force=False)`: UAs longer than 512 characters now return an
+  all-empty `Result` by default (real UAs are almost always <300 chars);
+  pass `force=True` to parse them anyway.
+
 ## [1.0.0] - 2026-12-09
 
 Initial release.
