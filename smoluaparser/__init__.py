@@ -478,9 +478,9 @@ def _mozilla_app(ua: str, pos: int, os_name: str) -> tuple[str, str]:
                 vs = _edg_ver(ua, e)
                 if vs != -1:
                     return "Microsoft Edge", _ver(ua, vs)
-            i = ua.find("Edge/", pos)  # legacy EdgeHTML
-            if i != -1:
-                return "Microsoft Edge", _ver(ua, i + 5)
+                i = ua.find("Edge/", e)  # legacy EdgeHTML
+                if i != -1:
+                    return "Microsoft Edge", _ver(ua, i + 5)
             i = ua.find("OPR/", pos)
             if i != -1:
                 return "Opera", _ver(ua, i + 4)
@@ -643,11 +643,11 @@ def _parse_uncached(ua: str) -> Result:
                 elif b == -1 and ua.find(";", ds, cl) == -1 and ds < cl and ua[ds] != " " and ua[cl - 1] != " ":
                     seg = ua[ds:cl]
                     fc = seg[0]
-                    if seg in ("Mobile", "Tablet") or ((fc == "B" or fc == "r") and seg.startswith(("Build/", "rv:"))):
+                    if len(seg) == 1:
+                        dev = "" if fc == "K" else seg
+                    elif seg in ("Mobile", "Tablet") or ((fc == "B" or fc == "r") and seg.startswith(("Build/", "rv:"))):
                         dev = ""
                     elif " " not in seg and _is_locale(seg):
-                        dev = ""
-                    elif seg == "K":
                         dev = ""
                     elif (fc == "s" or fc == "A") and (
                         seg.startswith("sdk_gphone") or seg.startswith("Android SDK")
@@ -687,20 +687,27 @@ def _parse_uncached(ua: str) -> Result:
                             return _Result_new(_Result, (os_name, os_ver, dev, "Safari", v))
                 app, ver = _mozilla_app(ua, pos, os_name)
                 return _Result_new(_Result, (os_name, os_ver, dev, app, ver))
-        elif c == "M" and ua.startswith("Macintosh; Intel Mac OS X ", 13):
-            os_name = "macOS"
-            end = ua.find(";", 39, cl)
-            os_ver = ua[39:cl if end == -1 else end]
-            if os_ver == "10_15_7":
+        elif c == "M":
+            if ua.startswith("Macintosh; Intel Mac OS X 10_15_7)", 13):
+                os_name = "macOS"
                 os_ver = "10.15.7"
+                dev = ""
+            elif ua.startswith("Macintosh; Intel Mac OS X ", 13):
+                os_name = "macOS"
+                end = ua.find(";", 39, cl)
+                os_ver = ua[39:cl if end == -1 else end]
+                if os_ver == "10_15_7":
+                    os_ver = "10.15.7"
+                else:
+                    if " " in os_ver:
+                        os_ver = os_ver[:os_ver.find(" ")]
+                    if os_ver and not os_ver[0].isdigit():
+                        os_ver = ""
+                    elif "_" in os_ver:
+                        os_ver = os_ver.replace("_", ".")
+                dev = ""
             else:
-                if " " in os_ver:
-                    os_ver = os_ver[:os_ver.find(" ")]
-                if os_ver and not os_ver[0].isdigit():
-                    os_ver = ""
-                elif "_" in os_ver:
-                    os_ver = os_ver.replace("_", ".")
-            dev = ""
+                os_name, os_ver, dev = _platform(ua[13:cl])
         elif c == "X" and ua.startswith("X11; Linux", 13):
             os_name = "Linux"
             os_ver = ""
