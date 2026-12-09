@@ -99,17 +99,17 @@ not the result: `if result.app_name:`
 
 Measured on Python 3.14 (see `benchmarks/bench.py`):
 
-- **~29 million parses/sec cached** — `parse()` on 10 repeated UAs (same
+- **~32 million parses/sec cached** — `parse()` on 10 repeated UAs (same
   string objects, best-of-3, GC off), so a dict hit plus call/loop overhead.
-  For scale only (~22×) against the uncached minimal regex baseline below,
+  For scale only (~24×) against the uncached minimal regex baseline below,
   which does less work and runs on a different corpus (see bench footnotes).
-- **~1.1 million parses/sec uncached compute** (internal `_parse_uncached`
+- **~2.1 million parses/sec uncached compute** (internal `_parse_uncached`
   on a fixed mixed desktop/Android/iOS snapshot corpus, best-of-2, GC off)
-  and **~0.9M/sec for `parse()` on brand-new strings** (includes hashing
+  and **~1.4M/sec for `parse()` on brand-new strings** (includes hashing
   and cache insertion). Against the minimal baseline the uncached ratio is
-  ~0.9× — slightly slower, while doing more (Edge/Opera/Samsung wrapper
-  detection, device-model cleaning, app token parsing). Indicative only
-  (developer machine, Python 3.14); run `benchmarks/bench.py` on your
+  ~1.5× — faster even before caching, while doing more (Edge/Opera/Samsung
+  wrapper detection, device-model cleaning, app token parsing). Indicative
+  only (developer machine, Python 3.14); run `benchmarks/bench.py` on your
   hardware.
 
 ```bash

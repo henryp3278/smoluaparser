@@ -118,26 +118,18 @@ def _clean_ver(v: str) -> str:
     """Normalise a non-simple version token (strip ';', '(', '-', trailing punct)."""
     if not v:
         return ""
-    if not v[-1].isdigit():
-        # Terminated by ';'/'(' without a space, or trailing ')', ']', ','.
-        s = v.find(";")
-        if s != -1:
-            v = v[:s]
-        p = v.find("(")
-        if p != -1:
-            v = v[:p]
-        s = v.find("-")
-        if s > 0:
-            v = v[:s]
-        return v.rstrip(");],.")
-    # Digit-ending tokens can still be ';'-terminated ("1.2.3;456").
+    non_digit = not v[-1].isdigit()
     s = v.find(";")
     if s != -1:
         v = v[:s]
+    if non_digit:
+        p = v.find("(")
+        if p != -1:
+            v = v[:p]
     s = v.find("-")  # "10.21.1-release.0" -> "10.21.1"
     if s > 0:
         v = v[:s]
-    return v
+    return v.rstrip(");],.") if non_digit else v
 
 
 def _ver(ua: str, start: int) -> str:
@@ -179,9 +171,7 @@ def _clean_device(dev: str) -> str:
     dev = dev.strip()
     if dev == "K":  # Chrome reduced-UA placeholder, not a model
         return ""
-    if dev and (dev[0] == "s" or dev[0] == "A") and (
-        dev.startswith("sdk_gphone") or dev.startswith("Android SDK")
-    ):
+    if dev and (dev[0] == "s" or dev[0] == "A") and dev.startswith(("sdk_gphone", "Android SDK")):
         return "Android Emulator"
     return dev
 
@@ -234,32 +224,6 @@ def _android(p: str, a: int) -> tuple[str, str, str]:
     n = len(p)
     if dev_start < n and p[dev_start] == " ":
         dev_start += 1
-
-    # Fast path: the model is the sole remaining segment (standard
-    # Chrome-Android shape, no ';' after it) — classify it in place.
-    if p.find(";", dev_start) == -1 and dev_start < n and p[dev_start] != " " and p[-1] != " ":
-        b = p.find(" Build/", dev_start)
-        if b != -1:
-            if (p[dev_start] == "B" or p[dev_start] == "r") and p.startswith(("Build/", "rv:"), dev_start):
-                return "Android", ver, ""
-            dev = p[dev_start:b]
-            if dev[-1] == " ":
-                dev = dev.rstrip()
-        else:
-            seg = p[dev_start:]
-            if seg in ("Mobile", "Tablet") or seg.startswith(("Build/", "rv:")):
-                return "Android", ver, ""
-            if " " not in seg and _is_locale(seg):
-                return "Android", ver, ""
-            dev = seg
-        if dev == "K":
-            return "Android", ver, ""
-        if dev and (dev[0] == "s" or dev[0] == "A") and (
-            dev.startswith("sdk_gphone") or dev.startswith("Android SDK")
-        ):
-            return "Android", ver, "Android Emulator"
-        return "Android", ver, dev
-
     return "Android", ver, _android_dev(p, dev_start, n)
 
 
@@ -279,34 +243,18 @@ def _ios_ver(p: str) -> tuple[str, str, str]:
     while i < n and p[i] == " ":  # tolerate "iPhone OS  7_0"
         i += 1
     end = p.find(" ", i)
-    if end == -1:
-        end = n
-    sm = p.find(";", i, end)
-    if sm != -1:
-        end = sm
-    ver = p[i:end]
-    if "_" in ver:
-        ver = ver.replace("_", ".")
-    return "iOS", ver, dev
+    ver = p[i:n if end == -1 else end]
+    if ";" in ver:
+        ver = ver[:ver.find(";")]
+    return "iOS", ver.replace("_", "."), dev
 
 
 def _cros(p: str) -> tuple[str, str, str]:
     # "CrOS x86_64 14541.0.0" -> version follows the architecture token.
     i = p.find(" ", 4)
-    if i == -1:
-        return "ChromeOS", "", ""
-    j = p.find(" ", i + 1)
-    if j == -1:
-        return "ChromeOS", "", ""
-    start = j + 1
-    n = len(p)
-    end = p.find(" ", start)
-    if end == -1:
-        end = n
-    sm = p.find(";", start, end)
-    if sm != -1:
-        end = sm
-    return "ChromeOS", p[start:end], ""
+    j = p.find(" ", i + 1) if i != -1 else -1
+    ver = p[j + 1:].partition(" ")[0].partition(";")[0] if j != -1 else ""
+    return "ChromeOS", ver, ""
 
 
 def _platform(p: str) -> tuple[str, str, str]:
@@ -322,11 +270,7 @@ def _platform(p: str) -> tuple[str, str, str]:
     if c == "W":
         if p.startswith("Windows NT "):
             raw = _seg_ver(p, 11)
-            ver = _WIN_NT.get(raw)
-            if ver is None:
-                raw = raw.strip()
-                ver = _WIN_NT.get(raw, raw)
-            return "Windows", ver, ""
+            return "Windows", _WIN_NT.get(raw) or _WIN_NT.get(raw := raw.strip(), raw), ""
         if p.startswith("Windows Phone"):
             return "Windows Phone", _seg_ver(p, 14).strip(), ""
         if p.startswith("Windows "):
@@ -350,17 +294,8 @@ def _platform(p: str) -> tuple[str, str, str]:
                 return "macOS", "", ""
             start = i + off
             end = p.find(";", start)
-            if end == -1:
-                end = len(p)
-            sp = p.find(" ", start, end)
-            if sp != -1:
-                end = sp
-            ver = p[start:end]
-            if ver and not ver[0].isdigit():  # e.g. "Mac OS X Mach-O"
-                ver = ""
-            elif "_" in ver:
-                ver = ver.replace("_", ".")
-            return "macOS", ver, ""
+            ver = p[start:len(p) if end == -1 else end].partition(" ")[0].replace("_", ".")
+            return "macOS", "" if ver and not ver[0].isdigit() else ver, ""
     elif c == "i":
         if p.startswith(("iPhone", "iPad", "iPod")):
             return _ios_ver(p)
@@ -545,27 +480,20 @@ def _generic_app(ua: str) -> tuple[str, str]:
     return _APP_CANON.get(name, name), ver
 
 
-def _parse_non_mozilla(ua: str) -> Result:
-    os_name, os_ver, dev = _paren_platform(ua)
-    app, ver = _generic_app(ua)
-    return _Result_new(_Result, (os_name, os_ver, dev, app, ver))
-
-
 def _parse_other(ua: str) -> Result:
     """Parse non-'Mozilla/5.0 (' UAs (legacy Mozilla, no parens, apps)."""
-    if ua.startswith("Mozilla/"):
-        o = ua.find("(")
-        if o == -1:
-            app, ver = _mozilla_app(ua, 0, "")
-            return _Result_new(_Result, ("", "", "", app, ver))
-        cl = ua.find(")", o)
-        if cl == -1:
-            os_name, os_ver, dev = _platform(ua[o + 1:])
-            return _Result_new(_Result, (os_name, os_ver, dev, "", ""))
-        os_name, os_ver, dev = _platform(ua[o + 1:cl])
-        app, ver = _mozilla_app(ua, cl + 1, os_name)
+    if not ua.startswith("Mozilla/"):
+        os_name, os_ver, dev = _paren_platform(ua)
+        app, ver = _generic_app(ua)
         return _Result_new(_Result, (os_name, os_ver, dev, app, ver))
-    return _parse_non_mozilla(ua)
+    o = ua.find("(")
+    if o == -1:
+        app, ver = _mozilla_app(ua, 0, "")
+        return _Result_new(_Result, ("", "", "", app, ver))
+    cl = ua.find(")", o)
+    os_name, os_ver, dev = _platform(ua[o + 1:] if cl == -1 else ua[o + 1:cl])
+    app, ver = ("", "") if cl == -1 else _mozilla_app(ua, cl + 1, os_name)
+    return _Result_new(_Result, (os_name, os_ver, dev, app, ver))
 
 
 # --- Core entry point ---
@@ -574,12 +502,10 @@ def _parse_uncached(ua: str) -> Result:
     # tuple.__new__(Result, …) below bypasses NamedTuple.__new__ validation
     # (~100ns saved per cold parse); all call sites pass exactly five strs.
     if not ua.startswith("Mozilla/5.0 ("):
+        if ua and ua[0] in " \t\r\n\x0b\x0c\xa0":  # hand-built headers may pad
+            ua = ua.lstrip()
         if not ua:
             return _EMPTY
-        if ua[0] in " \t\r\n\x0b\x0c\xa0":  # hand-built headers may pad
-            ua = ua.lstrip()
-            if not ua:
-                return _EMPTY
         if not ua.startswith("Mozilla/5.0 ("):
             return _parse_other(ua)
 
@@ -595,28 +521,19 @@ def _parse_uncached(ua: str) -> Result:
         c = ua[13]
         if c == "W":
             if ua.startswith("Windows NT 10.0;", 13):
-                os_name = "Windows"
-                os_ver = "10"
-                dev = ""
+                os_name, os_ver, dev = "Windows", "10", ""
             elif ua.startswith("Windows NT ", 13):
-                os_name = "Windows"
+                os_name, dev = "Windows", ""
                 j = ua.find(";", 24, cl)
                 raw = ua[24:cl if j == -1 else j]
-                ver_mapped = _WIN_NT.get(raw)
-                if ver_mapped is None:
-                    raw = raw.strip()
-                    os_ver = _WIN_NT.get(raw, raw)
-                else:
-                    os_ver = ver_mapped
-                dev = ""
+                os_ver = _WIN_NT.get(raw) or _WIN_NT.get(raw := raw.strip(), raw)
             else:
                 os_name, os_ver, dev = _platform(ua[13:cl])
         elif c == "L" and ua.startswith("Linux; Android ", 13):
             os_name = "Android"
             j = ua.find(";", 28, cl)
             if j == -1:
-                os_ver = ua[28:cl].strip()
-                dev = ""
+                os_ver, dev = ua[28:cl].strip(), ""
             else:
                 os_ver = ua[28:j]
                 if " " in os_ver or "\t" in os_ver:
@@ -624,48 +541,29 @@ def _parse_uncached(ua: str) -> Result:
                 # ua[cl] == ")" != " ", so ua[j + 1] is always in bounds.
                 ds = j + 2 if ua[j + 1] == " " else j + 1
                 b = ua.find(" Build/", ds, cl)
-                if b != -1 and ua.find(";", ds, b) == -1:
-                    fc = ua[ds]
-                    if fc == " ":
-                        dev = _android_dev(ua, ds, cl)
-                    elif (fc == "B" or fc == "r") and ua.startswith(("Build/", "rv:"), ds):
-                        dev = ""
+                if (
+                    (b != -1 and ua.find(";", ds, b) == -1 and ua[ds] != " ")
+                    or (b == -1 and ua.find(";", ds, cl) == -1 and ds < cl and ua[ds] != " " and ua[cl - 1] != " ")
+                ):
+                    if b != -1:
+                        dev = ua[ds:b].rstrip() if ua[b - 1] == " " else ua[ds:b]
                     else:
-                        dev = ua[ds:b]
-                        if dev[-1] == " ":
-                            dev = dev.rstrip()
-                        if dev == "K":
+                        dev = ua[ds:cl]
+                        if dev in ("Mobile", "Tablet") or (" " not in dev and _is_locale(dev)):
                             dev = ""
-                        elif (fc == "s" or fc == "A") and (
-                            dev.startswith("sdk_gphone") or dev.startswith("Android SDK")
-                        ):
+                    if dev:
+                        fc = dev[0]
+                        if dev == "K" or ((fc == "B" or fc == "r") and dev.startswith(("Build/", "rv:"))):
+                            dev = ""
+                        elif (fc == "s" or fc == "A") and dev.startswith(("sdk_gphone", "Android SDK")):
                             dev = "Android Emulator"
-                elif b == -1 and ua.find(";", ds, cl) == -1 and ds < cl and ua[ds] != " " and ua[cl - 1] != " ":
-                    seg = ua[ds:cl]
-                    fc = seg[0]
-                    if len(seg) == 1:
-                        dev = "" if fc == "K" else seg
-                    elif seg in ("Mobile", "Tablet") or ((fc == "B" or fc == "r") and seg.startswith(("Build/", "rv:"))):
-                        dev = ""
-                    elif " " not in seg and _is_locale(seg):
-                        dev = ""
-                    elif (fc == "s" or fc == "A") and (
-                        seg.startswith("sdk_gphone") or seg.startswith("Android SDK")
-                    ):
-                        dev = "Android Emulator"
-                    else:
-                        dev = seg
                 else:
                     dev = _android_dev(ua, ds, cl)
         elif c == "i":
             if ua.startswith("iPhone; CPU iPhone OS ", 13):
-                os_name = "iOS"
-                dev = "iPhone"
-                i = 35
+                os_name, os_ver, dev, i = "iOS", "", "iPhone", 35
             elif ua.startswith("iPad; CPU OS ", 13):
-                os_name = "iOS"
-                dev = "iPad"
-                i = 26
+                os_name, os_ver, dev, i = "iOS", "", "iPad", 26
             else:
                 os_name, os_ver, dev = _platform(ua[13:cl])
                 i = -1
@@ -678,51 +576,37 @@ def _parse_uncached(ua: str) -> Result:
                     os_ver = os_ver[:os_ver.find(";")]
                 os_ver = os_ver.replace("_", ".")
             if os_name == "iOS":
-                if ua.startswith(" AppleWebKit/605.1.15 (KHTML, like Gecko) Version/", pos):
-                    if ua.endswith(" Mobile/15E148 Safari/604.1"):
-                        v = ua[pos + 50:-27]
-                        if v and " " not in v:
-                            if ";" in v or "-" in v or not v[-1].isdigit():
-                                v = _clean_ver(v)
-                            return _Result_new(_Result, (os_name, os_ver, dev, "Safari", v))
+                if ua.startswith(" AppleWebKit/605.1.15 (KHTML, like Gecko) Version/", pos) and ua.endswith(" Mobile/15E148 Safari/604.1"):
+                    v = ua[pos + 50:-27]
+                    if v and " " not in v:
+                        return _Result_new(_Result, (os_name, os_ver, dev, "Safari", _clean_ver(v) if ";" in v or "-" in v or not v[-1].isdigit() else v))
                 app, ver = _mozilla_app(ua, pos, os_name)
                 return _Result_new(_Result, (os_name, os_ver, dev, app, ver))
         elif c == "M":
             if ua.startswith("Macintosh; Intel Mac OS X 10_15_7)", 13):
-                os_name = "macOS"
-                os_ver = "10.15.7"
-                dev = ""
+                os_name, os_ver, dev = "macOS", "10.15.7", ""
             elif ua.startswith("Macintosh; Intel Mac OS X ", 13):
-                os_name = "macOS"
+                os_name, dev = "macOS", ""
                 end = ua.find(";", 39, cl)
                 os_ver = ua[39:cl if end == -1 else end]
-                if os_ver == "10_15_7":
-                    os_ver = "10.15.7"
-                else:
-                    if " " in os_ver:
-                        os_ver = os_ver[:os_ver.find(" ")]
-                    if os_ver and not os_ver[0].isdigit():
-                        os_ver = ""
-                    elif "_" in os_ver:
-                        os_ver = os_ver.replace("_", ".")
-                dev = ""
+                if " " in os_ver:
+                    os_ver = os_ver[:os_ver.find(" ")]
+                if os_ver and not os_ver[0].isdigit():
+                    os_ver = ""
+                elif "_" in os_ver:
+                    os_ver = os_ver.replace("_", ".")
             else:
                 os_name, os_ver, dev = _platform(ua[13:cl])
         elif c == "X" and ua.startswith("X11; Linux", 13):
-            os_name = "Linux"
-            os_ver = ""
-            dev = ""
+            os_name, os_ver, dev = "Linux", "", ""
         else:
             os_name, os_ver, dev = _platform(ua[13:cl])
 
-    if ua.startswith(" AppleWebKit/537.36 (KHTML, like Gecko) Chrome/", pos) and os_name != "iOS":
-        if ua.endswith(" Safari/537.36"):
-            vs = pos + 47
-            v = ua[vs:-21] if ua.endswith(" Mobile Safari/537.36") else ua[vs:-14]
-            if v and " " not in v:
-                if ";" in v or "-" in v or not v[-1].isdigit():
-                    v = _clean_ver(v)
-                return _Result_new(_Result, (os_name, os_ver, dev, "Chrome", v))
+    if ua.startswith(" AppleWebKit/537.36 (KHTML, like Gecko) Chrome/", pos) and os_name != "iOS" and ua.endswith(" Safari/537.36"):
+        vs = pos + 47
+        v = ua[vs:-21] if ua.endswith(" Mobile Safari/537.36") else ua[vs:-14]
+        if v and " " not in v:
+            return _Result_new(_Result, (os_name, os_ver, dev, "Chrome", _clean_ver(v) if ";" in v or "-" in v or not v[-1].isdigit() else v))
 
     app, ver = _mozilla_app(ua, pos, os_name)
     return _Result_new(_Result, (os_name, os_ver, dev, app, ver))
@@ -755,7 +639,7 @@ def parse(ua: str | bytes | None) -> Result:
             return _EMPTY
         t = type(ua)  # true type: immune to __class__ spoofing
         if t is bytes:
-            return parse(ua.decode("utf-8", "ignore"))
+            return parse(bytes.decode(cast(bytes, ua), "utf-8", "ignore"))
         if issubclass(t, bytes):
             return parse(bytes.decode(cast(bytes, ua), "utf-8", "ignore"))
         if issubclass(t, str):  # pyright: ignore[reportUnnecessaryIsInstance]
