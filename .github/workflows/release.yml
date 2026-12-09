@@ -1,0 +1,51 @@
+name: Release
+
+# Publishes to PyPI via Trusted Publishing (OIDC) — no stored secrets.
+# One-time PyPI-side setup (maintainer):
+#   1. pypi.org -> Account settings -> Pending publishers (for a new project)
+#      or Project settings -> Publishing (existing project):
+#        owner/repo = this GitHub repository
+#        workflow   = release.yml
+#        environment= pypi
+# Then: bump smoluaparser.__version__, update CHANGELOG.md, tag vX.Y.Z and
+# push the tag. A tag that does not match __version__ fails the job.
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pypi-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/p/smoluaparser/
+    permissions:
+      id-token: write  # required for PyPI Trusted Publishing (OIDC)
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Verify tag matches version
+        run: |
+          version=$(PYTHONPATH=. python3 -c "import smoluaparser; print(smoluaparser.__version__)")
+          test "v$version" = "$GITHUB_REF_NAME" || {
+            echo "Tag $GITHUB_REF_NAME != __version__ $version" >&2; exit 1; }
+      - name: Build distributions
+        run: |
+          pip install "build==1.6.1"
+          python -m build
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1

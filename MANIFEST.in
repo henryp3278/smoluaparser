@@ -1,0 +1,4 @@
+include LICENSE README.md CHANGELOG.md
+recursive-include tests *.py
+recursive-include benchmarks *.py
+global-exclude __pycache__ *.pyc

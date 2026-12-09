@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Byte-compile
+        run: python -m compileall -q smoluaparser tests benchmarks
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v
+      - name: Type check (mypy strict)
+        if: matrix.python-version == '3.14'
+        run: |
+          pip install "mypy==2.4.1"
+          mypy smoluaparser
+
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Build distributions
+        run: |
+          pip install "build==1.6.1" "twine[readme]==7.0.0"
+          python -m build
+          twine check dist/*
+      - name: Install wheel and smoke-test from /tmp
+        run: |
+          pip install --target /tmp/site dist/*.whl
+          cd /tmp && PYTHONPATH=/tmp/site python -c \
+            "from smoluaparser import parse; print(parse('curl/8.0'))"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  bench-smoke:
+    # Non-gating: timings are machine-dependent, never assert thresholds.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Benchmark smoke run
+        run: python benchmarks/bench.py

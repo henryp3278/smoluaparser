@@ -1,0 +1,511 @@
+"""smoluaparser — a very fast user-agent parser for major platforms.
+
+Parses a user-agent string into::
+
+    Result(os_name, os_version, device_model, app_name, app_version)
+
+e.g. ``Result("Android", "14", "Pixel 8", "Chrome", "120.0.0.0")``.
+
+Scope: major desktop/mobile OSes (Windows, macOS, iOS, Android, Linux,
+ChromeOS), major browsers (Chrome, Edge, Firefox, Safari, Opera, Samsung
+Internet), and app identification from the leading token of
+standalone app UAs (leading-token apps, CLI clients, …).
+Exotic/legacy shapes (bots, social-media apps, Facebook brackets,
+legacy browsers, …) are intentionally not special-cased.
+
+Why it is fast
+--------------
+* No regular expressions.  Browser UAs look like ``Mozilla/5.0 (<platform>) …``
+  so the platform segment is located with two C-speed ``str.find`` calls and
+  dispatched on its first characters; browser/app versions are located with
+  C-speed substring searches for their tokens in specificity order.
+* Results are memoised in a bounded dict (8,192 entries, UAs up to ~4 KiB;
+  cleared wholesale when full).
+  Real traffic repeats UA strings constantly, so repeat parses are a
+  single dict lookup.
+* ``parse`` never raises for ordinary inputs of any type: ``None``,
+  bytes, wrong types, and malformed strings all yield a ``Result``.
+"""
+
+import sys
+from typing import NamedTuple, cast
+
+__all__ = [
+    "__version__",
+    "Result",
+    "UserAgent",
+    "parse",
+    "parse_ua",
+    "parse_user_agent",
+    "clear_cache",
+    "cache_size",
+]
+
+__version__ = "1.0.0"
+
+_MAX_CACHE = 8192
+_MAX_CACHE_BYTES = 4096  # larger UAs are parsed but not retained in cache
+
+
+class Result(NamedTuple):
+    """Immutable parse result.  Unknown fields are empty strings."""
+
+    os_name: str = ""
+    os_version: str = ""
+    device_model: str = ""
+    app_name: str = ""
+    app_version: str = ""
+
+    @property
+    def os(self) -> str:
+        return self.os_name
+
+    @property
+    def device(self) -> str:
+        return self.device_model
+
+    @property
+    def app(self) -> str:
+        return self.app_name
+
+    @property
+    def browser(self) -> str:
+        return self.app_name
+
+
+UserAgent = Result
+
+_EMPTY = Result()
+_cache: dict[str, Result] = {}
+
+# Windows NT kernel version -> marketing version.  Windows 11 also reports
+# NT 10.0 and is indistinguishable from Windows 10 in UA strings.
+_WIN_NT = {
+    "10.0": "10",
+    "6.4": "10",
+    "6.3": "8.1",
+    "6.2": "8",
+    "6.1": "7",
+    "6.0": "Vista",
+    "5.2": "XP",
+    "5.1": "XP",
+    "5.0": "2000",
+    "4.0": "NT 4.0",
+}
+
+# Canonical names for package-style app tokens.
+_APP_CANON = {
+    "okhttp": "OkHttp",
+}
+
+
+def clear_cache() -> None:
+    """Drop all memoised results."""
+    _cache.clear()
+
+
+def cache_size() -> int:
+    """Number of memoised entries (0–8192)."""
+    return len(_cache)
+
+
+# --- Helpers ---
+
+def _ver(ua: str, start: int) -> str:
+    """Version token at ``start`` until space/';'/'(' or end."""
+    j = ua.find(" ", start)
+    v = ua[start:] if j == -1 else ua[start:j]
+    if v and not v[-1].isdigit():
+        # Terminated by ';'/'(' without a space, or trailing ')', ']', ','.
+        v = v.partition(";")[0].partition("(")[0]
+        s = v.find("-")
+        if s > 0:
+            v = v[:s]
+        return v.rstrip(");],.")
+    # Digit-ending tokens can still be ';'-terminated ("1.2.3;456").
+    s = v.find(";")
+    if s != -1:
+        v = v[:s]
+    s = v.find("-")  # "10.21.1-release.0" -> "10.21.1"
+    if s > 0:
+        v = v[:s]
+    return v
+
+
+def _seg_ver(p: str, start: int) -> str:
+    j = p.find(";", start)
+    return p[start:] if j == -1 else p[start:j]
+
+
+def _clean_device(dev: str) -> str:
+    """Strip trailing ';…' segments and ' Build/…' suffixes from a model."""
+    s = dev.find(";")
+    if s != -1:
+        dev = dev[:s]
+    b = dev.find(" Build/")
+    if b != -1:
+        dev = dev[:b]
+    dev = dev.strip()
+    if dev == "K":  # Chrome reduced-UA placeholder, not a model
+        return ""
+    if dev.startswith("sdk_gphone") or dev.startswith("Android SDK"):
+        return "Android Emulator"
+    return dev
+
+
+def _android(p: str, a: int) -> tuple[str, str, str]:
+    """Parse an Android platform segment.  ``a`` indexes 'Android ' in p."""
+    start = a + 8
+    j = p.find(";", start)
+    ver = (p[start:] if j == -1 else p[start:j]).strip()
+
+    # Some app parens put the model *before* the Android segment:
+    #   "SM-G998B; Android 13; SDK 33"   or   "SM-G998B Android 13"
+    # (Standard Mozilla/Dalvik parens start "Linux;" or "Android ".)
+    if not (p.startswith("Linux;") or p.startswith("Android ")):
+        prev_semi = p.rfind(";", 0, a)
+        if prev_semi > 0:
+            prev = p[p.rfind(";", 0, prev_semi) + 1:prev_semi].strip()
+        elif prev_semi == -1:
+            prev = p[:a].strip()
+        else:
+            prev = ""
+        if prev and prev not in ("Linux", "U"):
+            if prev[:8].lower() == "samsung " and prev[8:].startswith("SM-"):
+                prev = prev[8:]
+            return "Android", ver, _clean_device(prev)
+
+    if j == -1:
+        return "Android", ver, ""
+    dev_start = j + 1
+    if dev_start < len(p) and p[dev_start] == " ":
+        dev_start += 1
+
+    # Skip up to four non-model segments before the model: Firefox Android's
+    # "Mobile"/"Tablet" flag, a locale ("en", "en_US", "en-US", "zh-Hans",
+    # "zh-Hans-CN"), a lone "Build/…" segment, or an "rv:…" segment.
+    for _ in range(4):
+        k = p.find(";", dev_start)
+        first = (p[dev_start:] if k == -1 else p[dev_start:k]).strip()
+        is_locale = (
+            len(first) == 2 and first.isalpha()
+        ) or (
+            len(first) > 2
+            and first[:2].isalpha()
+            and first[2] in "_-"
+            and first[2:].replace("-", "").replace("_", "").isalpha()
+        )
+        if (
+            first in ("Mobile", "Tablet")
+            or first.startswith("Build/")
+            or first.startswith("rv:")  # Firefox Android: "…; Mobile; rv:121.0"
+            or is_locale
+        ):
+            if k == -1:
+                return "Android", ver, ""
+            dev_start = k + 1
+            if dev_start < len(p) and p[dev_start] == " ":
+                dev_start += 1
+            continue
+        break
+    return "Android", ver, _clean_device(p[dev_start:])
+
+
+def _ios_ver(p: str) -> tuple[str, str, str]:
+    """iPhone/iPad/iPod platform -> (iOS, version, device)."""
+    semi = p.find(";")
+    dev = (p if semi == -1 else p[:semi]).strip()
+    i = -1
+    for marker in ("iPhone OS ", "CPU OS ", "CPU iPhone ", "iOS ", " OS "):
+        i = p.find(marker)
+        if i != -1:
+            i += len(marker)
+            break
+    if i == -1:
+        return "iOS", "", dev
+    while i < len(p) and p[i] == " ":  # tolerate "iPhone OS  7_0"
+        i += 1
+    ver = p[i:].partition(" ")[0].partition(";")[0]
+    return "iOS", ver.replace("_", "."), dev
+
+
+def _cros(p: str) -> tuple[str, str, str]:
+    # "CrOS x86_64 14541.0.0" -> version follows the architecture token.
+    i = p.find(" ", 4)
+    j = p.find(" ", i + 1) if i != -1 else -1
+    ver = p[j + 1:].partition(" ")[0].partition(";")[0] if j != -1 else ""
+    return "ChromeOS", ver, ""
+
+
+def _platform(p: str) -> tuple[str, str, str]:
+    """Platform segment (inside the first parens) -> (os, version, device)."""
+    if not p:
+        return "", "", ""
+    if p[0] in " \t":  # "( Windows NT …)" padding
+        p = p.lstrip()
+        if not p:
+            return "", "", ""
+    c = p[0]
+
+    if c == "W":
+        if p.startswith("Windows NT "):
+            raw = _seg_ver(p, 11).strip()
+            return "Windows", _WIN_NT.get(raw, raw), ""
+        if p.startswith("Windows Phone"):
+            return "Windows Phone", _seg_ver(p, 14).strip(), ""
+        if p.startswith("Windows "):
+            # Spelled-out versions: "(Windows 2000; …)", "(Windows 3.1)".
+            return "Windows", _seg_ver(p, 8).strip(), ""
+        if p.startswith("Windows;") or p == "Windows":
+            # Bare "(Windows; U; …)" / "(Windows; U; Windows NT 6.1; …)".
+            i = p.find("Windows NT ")
+            if i != -1:
+                raw = _seg_ver(p, i + 11).strip()
+                return "Windows", _WIN_NT.get(raw, raw), ""
+            return "Windows", "", ""
+    elif c == "M":
+        if p.startswith("Macintosh"):
+            i = p.find("Mac OS X ")
+            off = 9
+            if i == -1:  # "(Macintosh; OS X 10.10.2; …)" / "MacOS X …"
+                i = p.find("OS X ")
+                off = 5
+            ver = p[i + off:].replace("_", ".") if i != -1 else ""
+            # Version ends at ';' (Firefox: "10.15; rv:…") or space.
+            ver = ver.partition(";")[0].partition(" ")[0]
+            if ver and not ver[0].isdigit():  # e.g. "Mac OS X Mach-O"
+                ver = ""
+            return "macOS", ver, ""
+    elif c == "i":
+        if p.startswith(("iPhone", "iPad", "iPod")):
+            return _ios_ver(p)
+    elif c == "L" or c == "A":
+        a = p.find("Android ")
+        if a != -1:
+            return _android(p, a)
+        return ("Linux", "", "") if c == "L" else ("Android", "", "")
+    elif c == "X" and p.startswith("X11"):
+        # "X11; Linux x86_64", "X11; CrOS …", "X11; FreeBSD amd64", …
+        rest = p[5:] if p.startswith("X11; ") else p[4:].lstrip()
+        if rest.startswith("CrOS"):
+            return _cros(rest)
+        if rest.startswith("Linux"):
+            return "Linux", "", ""
+        # "(X11; U; Linux …)" / "(X11; Ubuntu; Linux …)" / "(X11; Datanyze; Linux …)"
+        if rest.find("; Linux") != -1:
+            return "Linux", "", ""
+        i = rest.find("; CrOS ")
+        if i != -1:
+            return _cros(rest[i + 2:])
+        name = rest.partition(";")[0].partition(" ")[0]
+        if name == "U":  # "(X11; U; FreeBSD …)"
+            rest = rest.partition(";")[2].lstrip()
+            name = rest.partition(";")[0].partition(" ")[0]
+        if name:
+            return name, "", ""
+        return "", "", ""
+    elif c == "C":
+        if p.startswith("CrOS"):
+            return _cros(p)
+
+    # App parens that put the model before the Android segment
+    # ("SM-G998B; Android 13; …") reach _android via this search.
+    a = p.find("Android ")
+    if a != -1:
+        return _android(p, a)
+    return "", "", ""
+
+
+# --- Browser detection inside a Mozilla UA (search from ``pos``) ---
+
+def _edg_ver(ua: str, e: int) -> int:
+    """If the 'Edg' at e is a real Edge token, return version start index."""
+    n = len(ua)
+    if e + 3 >= n:
+        return -1
+    ch = ua[e + 3]
+    if ch == "/":
+        return e + 4
+    if ch == "A" or ch == "W":  # EdgA/ (Android), EdgW/
+        return e + 5 if ua[e + 4:e + 5] == "/" else -1
+    if ch == "i" and ua[e + 4:e + 7] == "OS/":  # EdgiOS/
+        return e + 7
+    return -1
+
+
+def _mozilla_app(ua: str, pos: int, os_name: str) -> tuple[str, str]:
+    """(app, version) for a Mozilla UA; searches ua[pos:]."""
+    if os_name == "iOS":
+        # EdgiOS/OPiOS copy the Safari UA (incl. Version/) and append their
+        # token, so they must be probed before the Safari shortcut below.
+        # Most remaining iOS UAs are Safari: the Version/ probe then
+        # short-circuits the CriOS/FxiOS misses.
+        e = ua.find("Edg", pos)
+        if e != -1:
+            vs = _edg_ver(ua, e)
+            if vs != -1:
+                return "Microsoft Edge", _ver(ua, vs)
+        i = ua.find("OPiOS/", pos)
+        if i != -1:
+            return "Opera", _ver(ua, i + 6)
+        v = ua.find("Version/", pos)
+        if v != -1 and ua.find("Safari/", pos) != -1:
+            return "Safari", _ver(ua, v + 8)
+        # iOS browsers carry no Chrome//Firefox/ tokens.
+        i = ua.find("CriOS/", pos)
+        if i != -1:
+            return "Chrome", _ver(ua, i + 6)
+        i = ua.find("FxiOS/", pos)
+        if i != -1:
+            return "Firefox", _ver(ua, i + 6)
+
+    c = ua.find("Chrome/", pos)
+    if c != -1:
+        # Chromium-based wrappers carry Chrome/ too; they win.  Plain
+        # Chrome UAs end in the fixed "Safari/537.36" token — wrappers
+        # (Edge/Opera/Samsung) always append their token after it (or,
+        # for Samsung, anywhere on Android), so gate the extra scans.
+        if os_name == "Android":
+            i = ua.find("SamsungBrowser/", pos)
+            if i != -1:
+                return "Samsung Internet", _ver(ua, i + 15)
+        if not ua.endswith("Safari/537.36"):
+            e = ua.find("Edg", pos)
+            if e != -1:
+                vs = _edg_ver(ua, e)
+                if vs != -1:
+                    return "Microsoft Edge", _ver(ua, vs)
+            i = ua.find("Edge/", pos)  # legacy EdgeHTML
+            if i != -1:
+                return "Microsoft Edge", _ver(ua, i + 5)
+            i = ua.find("OPR/", pos)
+            if i != -1:
+                return "Opera", _ver(ua, i + 4)
+            if os_name != "Android":  # Android Samsung already checked above
+                i = ua.find("SamsungBrowser/", pos)
+                if i != -1:
+                    return "Samsung Internet", _ver(ua, i + 15)
+        return "Chrome", _ver(ua, c + 7)
+
+    f = ua.find("Firefox/", pos)
+    if f != -1:
+        return "Firefox", _ver(ua, f + 8)
+
+    v = ua.find("Version/", pos)
+    if v != -1 and ua.find("Safari/", pos) != -1:
+        return "Safari", _ver(ua, v + 8)
+    if ua.find("Safari/", pos) != -1:
+        return "Safari", ""
+    return "", ""
+
+
+# --- Non-Mozilla (standalone app / client) user-agents ---
+
+def _paren_platform(ua: str) -> tuple[str, str, str]:
+    o = ua.find("(")
+    if o == -1:
+        return "", "", ""
+    cl = ua.find(")", o)
+    seg = ua[o + 1:] if cl == -1 else ua[o + 1:cl]
+    return _platform(seg)
+
+
+def _generic_app(ua: str) -> tuple[str, str]:
+    """(app, version) from the leading token of a non-Mozilla UA."""
+    slash = ua.find("/")
+    paren = ua.find("(")
+    if slash != -1 and (paren == -1 or slash < paren):
+        name = ua[:slash].strip().lstrip("[")
+        return _APP_CANON.get(name, name), _ver(ua, slash + 1)
+    # "Some App 1.2.3 (…)" shape: name is the first word, version the next.
+    end = len(ua)
+    sp = ua.find(" ")
+    if sp != -1:
+        end = min(end, sp)
+    if paren != -1:
+        end = min(end, paren)
+    name = ua[:end].strip()
+    ver = ""
+    if sp != -1 and sp < len(ua):
+        nxt = ua.find(" ", sp + 1)
+        pe = ua.find("(", sp + 1)
+        vend = len(ua)
+        if nxt != -1:
+            vend = min(vend, nxt)
+        if pe != -1:
+            vend = min(vend, pe)
+        ver = ua[sp + 1:vend]
+    if paren == -1 and not (ver and ver[0].isdigit()):
+        # No slash token, no parens, no version-looking second word:
+        # not an app UA (e.g. "this is not a user agent").
+        return "", ""
+    return _APP_CANON.get(name, name), ver
+
+
+def _parse_non_mozilla(ua: str) -> Result:
+    os_name, os_ver, dev = _paren_platform(ua)
+    app, ver = _generic_app(ua)
+    return Result(os_name, os_ver, dev, app, ver)
+
+
+# --- Core entry point ---
+
+def _parse_uncached(ua: str) -> Result:
+    if ua and ua[0] in " \t\r\n\x0b\x0c\xa0":  # hand-built headers may pad
+        ua = ua.lstrip()
+    if ua.startswith("Mozilla/"):
+        o = ua.find("(")
+        if o == -1:
+            app, ver = _mozilla_app(ua, 0, "")
+            return Result("", "", "", app, ver)
+        cl = ua.find(")", o)
+        if cl == -1:
+            platform = ua[o + 1:]
+            pos = len(ua)
+        else:
+            platform = ua[o + 1:cl]
+            pos = cl + 1
+        os_name, os_ver, dev = _platform(platform)
+        app, ver = _mozilla_app(ua, pos, os_name)
+        return Result(os_name, os_ver, dev, app, ver)
+    return _parse_non_mozilla(ua)
+
+
+def parse(ua: str | bytes | None) -> Result:
+    """Parse a user-agent string into a ``Result``.  Never raises.
+
+    Accepts ``str`` or ``bytes``; ``None``, empty input, and any other
+    type yield an all-empty ``Result``.
+    """
+    if type(ua) is str:
+        if not ua:
+            return _EMPTY
+        try:
+            return _cache[ua]
+        except KeyError:
+            pass
+        try:
+            result = _parse_uncached(ua)
+        except Exception:
+            result = _EMPTY
+        if sys.getsizeof(ua) <= _MAX_CACHE_BYTES:  # bound memory by bytes, not entries
+            if len(_cache) >= _MAX_CACHE:
+                _cache.clear()
+            _cache[ua] = result
+        return result
+    try:
+        if ua is None:
+            return _EMPTY
+        t = type(ua)  # true type: immune to __class__ spoofing
+        if issubclass(t, bytes):
+            return parse(bytes.decode(cast(bytes, ua), "utf-8", "ignore"))
+        if issubclass(t, str):  # pyright: ignore[reportUnnecessaryIsInstance]
+            return parse(str.__getitem__(cast(str, ua), slice(None)))
+    except Exception:
+        return _EMPTY
+    return _EMPTY
+
+
+# Aliases
+parse_ua = parse
+parse_user_agent = parse
