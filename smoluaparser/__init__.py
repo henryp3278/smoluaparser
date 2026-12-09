@@ -593,17 +593,24 @@ def _parse_uncached(ua: str) -> Result:
         os_name = os_ver = dev = ""
     else:
         c = ua[13]
-        if c == "W" and ua.startswith("Windows NT ", 13):
-            os_name = "Windows"
-            j = ua.find(";", 24, cl)
-            raw = ua[24:cl if j == -1 else j]
-            ver_mapped = _WIN_NT.get(raw)
-            if ver_mapped is None:
-                raw = raw.strip()
-                os_ver = _WIN_NT.get(raw, raw)
+        if c == "W":
+            if ua.startswith("Windows NT 10.0;", 13):
+                os_name = "Windows"
+                os_ver = "10"
+                dev = ""
+            elif ua.startswith("Windows NT ", 13):
+                os_name = "Windows"
+                j = ua.find(";", 24, cl)
+                raw = ua[24:cl if j == -1 else j]
+                ver_mapped = _WIN_NT.get(raw)
+                if ver_mapped is None:
+                    raw = raw.strip()
+                    os_ver = _WIN_NT.get(raw, raw)
+                else:
+                    os_ver = ver_mapped
+                dev = ""
             else:
-                os_ver = ver_mapped
-            dev = ""
+                os_name, os_ver, dev = _platform(ua[13:cl])
         elif c == "L" and ua.startswith("Linux; Android ", 13):
             os_name = "Android"
             j = ua.find(";", 28, cl)
@@ -611,14 +618,13 @@ def _parse_uncached(ua: str) -> Result:
                 os_ver = ua[28:cl].strip()
                 dev = ""
             else:
-                if j > 28 and ua[28] != " " and ua[j - 1] != " ":
-                    os_ver = ua[28:j]
-                else:
-                    os_ver = ua[28:j].strip()
+                os_ver = ua[28:j]
+                if " " in os_ver or "\t" in os_ver:
+                    os_ver = os_ver.strip()
                 # ua[cl] == ")" != " ", so ua[j + 1] is always in bounds.
                 ds = j + 2 if ua[j + 1] == " " else j + 1
                 b = ua.find(" Build/", ds, cl)
-                if b != -1 and ua.find(";", ds, b) == -1 and ua[cl - 1] != " ":
+                if b != -1 and ua.find(";", ds, b) == -1:
                     fc = ua[ds]
                     if fc == " ":
                         dev = _android_dev(ua, ds, cl)
@@ -664,35 +670,36 @@ def _parse_uncached(ua: str) -> Result:
                 os_name, os_ver, dev = _platform(ua[13:cl])
                 i = -1
             if i != -1:
-                while i < cl and ua[i] == " ":
+                while ua[i] == " ":
                     i += 1
                 end = ua.find(" ", i, cl)
                 os_ver = ua[i:cl if end == -1 else end]
                 if ";" in os_ver:
                     os_ver = os_ver[:os_ver.find(";")]
-                if "_" in os_ver:
-                    os_ver = os_ver.replace("_", ".")
+                os_ver = os_ver.replace("_", ".")
             if os_name == "iOS":
                 if ua.startswith(" AppleWebKit/605.1.15 (KHTML, like Gecko) Version/", pos):
-                    vs = pos + 50
-                    j = ua.find(" ", vs)
-                    if j > vs and len(ua) - j == 27 and ua.endswith(" Mobile/15E148 Safari/604.1"):
-                        v = ua[vs:j]
-                        if ";" in v or "-" in v or not v[-1].isdigit():
-                            v = _clean_ver(v)
-                        return _Result_new(_Result, (os_name, os_ver, dev, "Safari", v))
+                    if ua.endswith(" Mobile/15E148 Safari/604.1"):
+                        v = ua[pos + 50:-27]
+                        if v and " " not in v:
+                            if ";" in v or "-" in v or not v[-1].isdigit():
+                                v = _clean_ver(v)
+                            return _Result_new(_Result, (os_name, os_ver, dev, "Safari", v))
                 app, ver = _mozilla_app(ua, pos, os_name)
                 return _Result_new(_Result, (os_name, os_ver, dev, app, ver))
         elif c == "M" and ua.startswith("Macintosh; Intel Mac OS X ", 13):
             os_name = "macOS"
             end = ua.find(";", 39, cl)
             os_ver = ua[39:cl if end == -1 else end]
-            if " " in os_ver:
-                os_ver = os_ver[:os_ver.find(" ")]
-            if os_ver and not os_ver[0].isdigit():
-                os_ver = ""
-            elif "_" in os_ver:
-                os_ver = os_ver.replace("_", ".")
+            if os_ver == "10_15_7":
+                os_ver = "10.15.7"
+            else:
+                if " " in os_ver:
+                    os_ver = os_ver[:os_ver.find(" ")]
+                if os_ver and not os_ver[0].isdigit():
+                    os_ver = ""
+                elif "_" in os_ver:
+                    os_ver = os_ver.replace("_", ".")
             dev = ""
         elif c == "X" and ua.startswith("X11; Linux", 13):
             os_name = "Linux"
@@ -702,14 +709,10 @@ def _parse_uncached(ua: str) -> Result:
             os_name, os_ver, dev = _platform(ua[13:cl])
 
     if ua.startswith(" AppleWebKit/537.36 (KHTML, like Gecko) Chrome/", pos) and os_name != "iOS":
-        vs = pos + 47
-        j = ua.find(" ", vs)
-        if j > vs:
-            rem = len(ua) - j
-            if (rem == 14 and ua.endswith(" Safari/537.36")) or (
-                rem == 21 and ua.endswith(" Mobile Safari/537.36")
-            ):
-                v = ua[vs:j]
+        if ua.endswith(" Safari/537.36"):
+            vs = pos + 47
+            v = ua[vs:-21] if ua.endswith(" Mobile Safari/537.36") else ua[vs:-14]
+            if v and " " not in v:
                 if ";" in v or "-" in v or not v[-1].isdigit():
                     v = _clean_ver(v)
                 return _Result_new(_Result, (os_name, os_ver, dev, "Chrome", v))
@@ -744,6 +747,8 @@ def parse(ua: str | bytes | None) -> Result:
         if ua is None:
             return _EMPTY
         t = type(ua)  # true type: immune to __class__ spoofing
+        if t is bytes:
+            return parse(ua.decode("utf-8", "ignore"))
         if issubclass(t, bytes):
             return parse(bytes.decode(cast(bytes, ua), "utf-8", "ignore"))
         if issubclass(t, str):  # pyright: ignore[reportUnnecessaryIsInstance]
